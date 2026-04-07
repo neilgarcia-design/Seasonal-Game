@@ -1,0 +1,401 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Arcade Subject Master - SmartBoard</title>
+    <style>
+        :root {
+            --bg: #020617;
+            --panel: #1e293b;
+            --text: #f8fafc;
+            --accent: #38bdf8;
+            --danger: #ef4444;
+            --success: #22c55e;
+            --p1: #ef4444; --p2: #3b82f6; --p3: #eab308; --p4: #a855f7;
+        }
+
+        * { box-sizing: border-box; user-select: none; touch-action: manipulation; }
+        body { 
+            margin: 0; font-family: 'Courier New', Courier, monospace; 
+            background: var(--bg); color: var(--text); 
+            height: 100vh; overflow: hidden;
+        }
+
+        /* Layouts */
+        #game-viewport { display: grid; height: 100vh; width: 100vw; gap: 8px; background: #334155; }
+        .player-zone { 
+            background: var(--panel); position: relative; 
+            display: flex; flex-direction: column; align-items: center; justify-content: center;
+            padding: 20px; transition: all 0.3s; overflow: hidden;
+            border: 4px solid transparent;
+        }
+        .player-zone.frozen { filter: grayscale(1) brightness(0.5); pointer-events: none; }
+        .player-zone.p1 { border-color: var(--p1); } .player-zone.p2 { border-color: var(--p2); }
+        .player-zone.p3 { border-color: var(--p3); } .player-zone.p4 { border-color: var(--p4); }
+
+        /* UI Overlays */
+        .overlay {
+            position: fixed; inset: 0; background: rgba(0,0,0,0.95);
+            display: flex; flex-direction: column; align-items: center; justify-content: center;
+            z-index: 500; text-align: center; padding: 40px;
+        }
+        .hidden { display: none !important; }
+
+        /* Master Controls (Global) */
+        #master-bar {
+            position: fixed; top: 0; left: 50%; transform: translateX(-50%);
+            z-index: 1000; background: #000; display: flex; gap: 15px;
+            padding: 8px 25px; border-radius: 0 0 15px 15px; border: 2px solid var(--accent);
+        }
+        .control-btn { 
+            background: #334155; color: white; border: 1px solid var(--accent); 
+            padding: 5px 15px; cursor: pointer; font-family: inherit; font-weight: bold;
+        }
+        #global-timer { font-size: 1.8rem; color: gold; min-width: 60px; text-align: center; }
+
+        /* HUD & Content */
+        .hud { position: absolute; top: 15px; left: 15px; font-weight: bold; font-size: 1.5rem; text-shadow: 2px 2px #000; }
+        .word-box { font-size: 3.5rem; margin-bottom: 30px; letter-spacing: 5px; color: var(--accent); text-align: center; }
+        .options-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 15px; width: 90%; max-width: 600px; }
+        .opt-btn { 
+            padding: 25px; border-radius: 12px; border: 3px solid #475569; 
+            font-size: 1.8rem; font-weight: bold; cursor: pointer; background: #1e293b; color: white;
+        }
+        .opt-btn:active { transform: scale(0.95); background: var(--accent); }
+
+        .pu-pop {
+            position: absolute; font-size: 4rem; color: gold; font-weight: bold;
+            animation: rise 1s forwards; pointer-events: none; z-index: 100;
+        }
+        @keyframes rise { from { opacity: 1; transform: translateY(0); } to { opacity: 0; transform: translateY(-150px); } }
+
+        /* Grid variations */
+        .split-2 { grid-template-columns: 1fr 1fr; }
+        .split-4 { grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; }
+    </style>
+</head>
+<body>
+
+    <div id="master-bar" class="hidden">
+        <button class="control-btn" onclick="togglePause()" id="pause-btn">PAUSE</button>
+        <div id="global-timer">00</div>
+        <button class="control-btn" style="border-color: var(--danger);" onclick="endGame()">END GAME</button>
+    </div>
+
+    <div id="screen-start" class="overlay">
+        <h1 style="font-size: 4rem; color: var(--accent); margin: 0;">SUBJECT ARCADE</h1>
+        <p style="font-size: 1.5rem;">Select Number of Teams:</p>
+        <div style="display: flex; gap: 20px;">
+            <button class="opt-btn" style="padding: 30px 60px;" onclick="setupGame(2)">2 PLAYERS</button>
+            <button class="opt-btn" style="padding: 30px 60px;" onclick="setupGame(4)">4 PLAYERS</button>
+        </div>
+    </div>
+
+    <div id="screen-intro" class="overlay hidden">
+        <h1 id="intro-title" style="color: var(--accent); font-size: 3.5rem;">ROUND 1</h1>
+        <p id="intro-desc" style="font-size: 1.8rem;"></p>
+        <div id="intro-example" style="background: #0f172a; padding: 25px; border: 2px solid #334155; margin: 20px; font-size: 1.5rem;"></div>
+        <button class="opt-btn" style="background: var(--success); width: 300px;" onclick="startRoundCountdown()">START ROUND</button>
+    </div>
+
+    <div id="screen-summary" class="overlay hidden">
+        <h1 style="color: gold; font-size: 3rem;">ROUND COMPLETE</h1>
+        <div id="summary-list" style="font-size: 2rem; margin: 30px;"></div>
+        <button id="summary-action-btn" class="opt-btn" onclick="showNextIntro()">NEXT ROUND</button>
+    </div>
+
+    <div id="screen-countdown" class="overlay hidden" style="background: rgba(0,0,0,0.85);">
+        <h1 id="count-text" style="font-size: 15rem;">3</h1>
+    </div>
+
+    <div id="game-viewport"></div>
+
+<script>
+/** * GAME DATA 
+ */
+const subjects = [
+    { name: "CHINESE", icon: "🏮" }, { name: "MATH", icon: "➗" },
+    { name: "SCIENCE", icon: "🧪" }, { name: "ENGLISH", icon: "🔤" },
+    { name: "COMPUTER", icon: "💻" }, { name: "PE", icon: "⚽" },
+    { name: "MUSIC", icon: "🎵" }, { name: "ART", icon: "🎨" },
+    { name: "SOCIAL STUDIES", icon: "🗺️" }
+];
+
+let state = {
+    players: [],
+    playerCount: 2,
+    round: 1,
+    timeLeft: 0,
+    isPaused: false,
+    active: false
+};
+
+let timerInterval;
+const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+
+/**
+ * ARCADE AUDIO
+ */
+function sfx(type) {
+    const osc = audioCtx.createOscillator();
+    const g = audioCtx.createGain();
+    osc.connect(g); g.connect(audioCtx.destination);
+    
+    const now = audioCtx.currentTime;
+    if(type === 'win') {
+        osc.frequency.setValueAtTime(500, now);
+        osc.frequency.exponentialRampToValueAtTime(1200, now + 0.1);
+        g.gain.setValueAtTime(0.1, now);
+        g.gain.exponentialRampToValueAtTime(0.01, now + 0.2);
+    } else if (type === 'hit') {
+        osc.type = 'square';
+        osc.frequency.setValueAtTime(150, now);
+        g.gain.setValueAtTime(0.1, now);
+        g.gain.linearRampToValueAtTime(0, now + 0.1);
+    } else if (type === 'power') {
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(300, now);
+        osc.frequency.linearRampToValueAtTime(900, now + 0.4);
+        g.gain.setValueAtTime(0.05, now);
+        g.gain.linearRampToValueAtTime(0, now + 0.4);
+    }
+    osc.start(); osc.stop(now + 0.4);
+}
+
+/**
+ * CORE FLOW
+ */
+function setupGame(num) {
+    state.playerCount = num;
+    state.players = Array.from({length: num}, (_, i) => ({
+        id: i + 1, score: 0, multiplier: 1, frozen: false
+    }));
+    document.getElementById('screen-start').classList.add('hidden');
+    document.getElementById('master-bar').classList.remove('hidden');
+    showNextIntro();
+}
+
+function showNextIntro() {
+    document.getElementById('screen-summary').classList.add('hidden');
+    const introS = document.getElementById('screen-intro');
+    introS.classList.remove('hidden');
+
+    const rounds = [
+        {}, // dummy
+        { t: "ROUND 1: MATCHING", d: "Match the icon to the word. (2 Minutes)", e: "🧪 = SCIENCE", time: 120 },
+        { t: "ROUND 2: SCRAMBLED", d: "Fix the letters! (90 Seconds). POWERUP: Freeze Team!", e: "T-A-M-H = MATH", time: 90 },
+        { t: "ROUND 3: FIND WORD", d: "Find the word in the pile! (1 Minute). POWERUP: 2X Points + Freeze!", e: "Click 'ENGLISH' among many words.", time: 60 },
+        { t: "ROUND 4: MISSING LETTERS", d: "Fill the gaps! (1 Minute). 5 Points per word. ALL POWERUPS!", e: "C _ M P _ T _ R", time: 60 }
+    ];
+
+    const r = rounds[state.round];
+    document.getElementById('intro-title').innerText = r.t;
+    document.getElementById('intro-desc').innerText = r.d;
+    document.getElementById('intro-example').innerText = "EXAMPLE: " + r.e;
+    state.timeLeft = r.time;
+}
+
+function startRoundCountdown() {
+    document.getElementById('screen-intro').classList.add('hidden');
+    const overlay = document.getElementById('screen-countdown');
+    const text = document.getElementById('count-text');
+    overlay.classList.remove('hidden');
+    
+    let count = 3;
+    text.innerText = count;
+    sfx('win');
+
+    const cd = setInterval(() => {
+        count--;
+        if(count > 0) {
+            text.innerText = count;
+            sfx('win');
+        } else {
+            clearInterval(cd);
+            overlay.classList.add('hidden');
+            beginPlay();
+        }
+    }, 1000);
+}
+
+function beginPlay() {
+    state.active = true;
+    state.isPaused = false;
+    const view = document.getElementById('game-viewport');
+    view.innerHTML = '';
+    view.className = state.playerCount === 2 ? 'split-2' : 'split-4';
+
+    state.players.forEach(p => {
+        const zone = document.createElement('div');
+        zone.className = `player-zone p${p.id}`;
+        zone.id = `pzone-${p.id}`;
+        zone.innerHTML = `
+            <div class="hud">TEAM ${p.id} | SCORE: <span id="score-val-${p.id}">${p.score}</span></div>
+            <div id="content-${p.id}" style="width:100%; display:flex; flex-direction:column; align-items:center;"></div>
+        `;
+        view.appendChild(zone);
+        newQuestion(p.id);
+    });
+
+    clearInterval(timerInterval);
+    timerInterval = setInterval(tick, 1000);
+}
+
+/**
+ * LOGIC
+ */
+function tick() {
+    if(state.isPaused || !state.active) return;
+    state.timeLeft--;
+    document.getElementById('global-timer').innerText = state.timeLeft;
+    if(state.timeLeft <= 0) finishRound();
+}
+
+function togglePause() {
+    state.isPaused = !state.isPaused;
+    document.getElementById('pause-btn').innerText = state.isPaused ? "RESUME" : "PAUSE";
+    document.querySelectorAll('.player-zone').forEach(z => {
+        state.isPaused ? z.classList.add('frozen') : z.classList.remove('frozen');
+    });
+}
+
+function newQuestion(pid) {
+    const p = state.players[pid-1];
+    const target = subjects[Math.floor(Math.random() * subjects.length)];
+    const container = document.getElementById(`content-${pid}`);
+    container.innerHTML = '';
+
+    const wordDisplay = document.createElement('div');
+    wordDisplay.className = 'word-box';
+    
+    if(state.round === 1) {
+        wordDisplay.innerText = target.icon;
+    } else if(state.round === 2) {
+        wordDisplay.innerText = target.name.split('').sort(() => 0.5 - Math.random()).join('');
+    } else if(state.round === 3) {
+        wordDisplay.style.fontSize = "1.5rem";
+        wordDisplay.innerText = "FIND: " + target.name;
+    } else if(state.round === 4) {
+        wordDisplay.innerText = target.name.replace(/[AEIOU]/g, '_');
+    }
+    
+    container.appendChild(wordDisplay);
+
+    const grid = document.createElement('div');
+    grid.className = 'options-grid';
+    
+    let pool = [target.name];
+    let count = state.round === 3 ? 6 : 4; 
+    while(pool.length < count) {
+        let r = subjects[Math.floor(Math.random() * subjects.length)].name;
+        if(!pool.includes(r)) pool.push(r);
+    }
+    pool.sort().forEach(choice => {
+        const btn = document.createElement('button');
+        btn.className = 'opt-btn';
+        btn.innerText = choice;
+        btn.onclick = () => answer(pid, choice === target.name);
+        grid.appendChild(btn);
+    });
+    container.appendChild(grid);
+}
+
+function answer(pid, correct) {
+    if(state.isPaused) return;
+    const p = state.players[pid-1];
+    if(correct) {
+        let pts = (state.round === 4 ? 5 : 1) * p.multiplier;
+        p.score += pts;
+        sfx('win');
+        rollPowerup(pid);
+    } else {
+        sfx('hit');
+    }
+    document.getElementById(`score-val-${pid}`).innerText = p.score;
+    newQuestion(pid);
+}
+
+function rollPowerup(pid) {
+    const p = state.players[pid-1];
+    let roll = Math.random();
+    let type = "";
+
+    if(state.round === 2 && roll < 0.15) type = "FREEZE";
+    if(state.round === 3) {
+        if(roll < 0.1) type = "2X";
+        else if(roll < 0.2) type = "FREEZE";
+    }
+    if(state.round === 4) {
+        if(roll < 0.05) type = "3X";
+        else if(roll < 0.1) type = "2X";
+        else if(roll < 0.15) type = "FREEZE";
+        else if(roll < 0.2) type = "+5";
+    }
+
+    if(type) {
+        sfx('power');
+        const pop = document.createElement('div');
+        pop.className = 'pu-pop';
+        pop.innerText = type;
+        document.getElementById(`pzone-${pid}`).appendChild(pop);
+
+        if(type === "2X") { p.multiplier = 2; setTimeout(() => p.multiplier = 1, 8000); }
+        if(type === "3X") { p.multiplier = 3; setTimeout(() => p.multiplier = 1, 8000); }
+        if(type === "+5") { p.score += 5; document.getElementById(`score-val-${pid}`).innerText = p.score; }
+        if(type === "FREEZE") {
+            state.players.forEach(other => {
+                if(other.id !== pid) {
+                    const z = document.getElementById(`pzone-${other.id}`);
+                    z.classList.add('frozen');
+                    setTimeout(() => z.classList.remove('frozen'), 4000);
+                }
+            });
+        }
+    }
+}
+
+function finishRound() {
+    state.active = false;
+    clearInterval(timerInterval);
+    const summary = document.getElementById('screen-summary');
+    const list = document.getElementById('summary-list');
+    summary.classList.remove('hidden');
+
+    state.players.sort((a,b) => b.score - a.score);
+    list.innerHTML = state.players.map((p, i) => 
+        `<div>RANK ${i+1}: TEAM ${p.id} - ${p.score} PTS</div>`
+    ).join('');
+
+    if(state.round < 4) {
+        state.round++;
+        document.getElementById('summary-action-btn').innerText = "NEXT ROUND";
+    } else {
+        document.getElementById('summary-action-btn').innerText = "FINAL RESULTS";
+        document.getElementById('summary-action-btn').onclick = showFinalWinner;
+    }
+}
+
+function showFinalWinner() {
+    const summary = document.getElementById('screen-summary');
+    const winner = state.players[0];
+    summary.innerHTML = `
+        <h1 style="font-size:5rem; color:gold;">🏆 TEAM ${winner.id} WINS! 🏆</h1>
+        <div style="font-size:2rem; margin-bottom:40px;">
+            ${state.players.map((p, i) => `${i+1}st: Team ${p.id} (${p.score} pts)`).join('<br>')}
+        </div>
+        <button class="opt-btn" onclick="location.reload()">PLAY AGAIN</button>
+    `;
+}
+
+function endGame() {
+    if(confirm("End the game and see final results?")) {
+        state.timeLeft = 0;
+        finishRound();
+    }
+}
+
+window.onload = () => {}; // Wait for user interaction
+</script>
+</body>
+</html>
